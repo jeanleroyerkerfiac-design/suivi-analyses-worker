@@ -202,6 +202,32 @@ def exceeds_threshold(val, spec_str):
     return False
 
 
+def get_merged_non_anchors(ws):
+    blocked = set()
+    for rng in ws.merged_cells.ranges:
+        for r in range(rng.min_row, rng.max_row + 1):
+            for c in range(rng.min_col, rng.max_col + 1):
+                if not (r == rng.min_row and c == rng.min_col):
+                    blocked.add((r, c))
+    return blocked
+
+
+def is_row_in_merged_range(ws, row_idx):
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row <= row_idx <= rng.max_row:
+            return True
+    return False
+
+
+def safe_set_value(ws, row, col, value, blocked):
+    if (row, col) in blocked:
+        return
+    cell = ws.cell(row, col)
+    if isinstance(cell, openpyxl.cell.cell.MergedCell):
+        return
+    cell.value = value
+
+
 def update_workbook(excel_bytes, sheet_name, new_entries):
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
@@ -300,7 +326,6 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     dst.number_format = nf
                     dst.border = THIN_BORDER
 
-    # Bordures uniquement sur la zone utile insérée/triée (évite de parcourir tout le classeur)
     max_border_row = min(ws.max_row, insert_row + num_new + 150)
     for r_idx in range(1, max_border_row + 1):
         for c in range(1, last_col + 1):
