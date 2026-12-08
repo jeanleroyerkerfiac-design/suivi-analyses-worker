@@ -206,7 +206,7 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
 
-    last_col = max(35, ws.max_column)
+    last_col = min(max(35, ws.max_column), 60)
     threshold_row = find_threshold_row(ws)
     insert_row = 3
     num_new = len(new_entries)
@@ -214,84 +214,97 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
     if num_new > 0:
         ws.insert_rows(insert_row, amount=num_new)
         ref_row = insert_row + num_new
+        blocked = get_merged_non_anchors(ws)
 
         for idx, entry in enumerate(new_entries):
             r = insert_row + idx
-            ws.row_dimensions[r].height = ws.row_dimensions[ref_row].height
+            if ref_row <= ws.max_row and ws.row_dimensions[ref_row].height:
+                ws.row_dimensions[r].height = ws.row_dimensions[ref_row].height
             uncertain_cols = entry.get("_uncertain_cols", set())
 
             for c in range(1, last_col + 1):
                 src = ws.cell(ref_row, c)
                 dst = ws.cell(r, c)
-                if src.has_style:
-                    dst.font = copy(src.font)
-                    dst.alignment = copy(src.alignment)
-                    dst.number_format = src.number_format
-                dst.fill = copy(TRANSPARENT_FILL)
-                dst.border = copy(THIN_BORDER)
+                if not isinstance(dst, openpyxl.cell.cell.MergedCell):
+                    if src.has_style:
+                        dst.font = copy(src.font)
+                        dst.alignment = copy(src.alignment)
+                        dst.number_format = src.number_format
+                    dst.fill = TRANSPARENT_FILL
+                dst.border = THIN_BORDER
 
             for col_letter, val in entry.items():
                 if col_letter.startswith("_") or val is None:
                     continue
                 c = openpyxl.utils.column_index_from_string(col_letter)
-                cell = ws.cell(r, c)
-                cell.value = val
+                safe_set_value(ws, r, c, val, blocked)
 
-                spec_val = ws.cell(threshold_row, c).value if threshold_row else None
-                if exceeds_threshold(val, spec_val):
-                    cell.fill = copy(RED_FILL)
-                    fnt = copy(cell.font) if cell.font else Font()
-                    fnt.bold = True
-                    cell.font = fnt
-                elif col_letter in uncertain_cols:
-                    cell.fill = copy(YELLOW_FILL)
-                else:
-                    cell.fill = copy(ORANGE_FILL)
+                cell = ws.cell(r, c)
+                if not isinstance(cell, openpyxl.cell.cell.MergedCell):
+                    spec_val = ws.cell(threshold_row, c).value if threshold_row else None
+                    if exceeds_threshold(val, spec_val):
+                        cell.fill = RED_FILL
+                        fnt = copy(cell.font) if cell.font else Font()
+                        fnt.bold = True
+                        cell.font = fnt
+                    elif col_letter in uncertain_cols:
+                        cell.fill = YELLOW_FILL
+                    else:
+                        cell.fill = ORANGE_FILL
 
         sort_start = insert_row
         sort_end = min(insert_row + num_new + 150 - 1, ws.max_row)
 
-        rows_snapshot = []
-        for r_idx in range(sort_start, sort_end + 1):
-            dt = ws.cell(r_idx, 1).value
-            if isinstance(dt, datetime.datetime):
-                sort_dt = dt
-            elif isinstance(dt, datetime.date):
-                sort_dt = datetime.datetime(dt.year, dt.month, dt.day)
-            else:
-                sort_dt = datetime.datetime(1900, 1, 1)
+        sortable_rows = [
+            r_idx for r_idx in range(sort_start, sort_end + 1)
+            if not is_row_in_merged_range(ws, r_idx)
+        ]
 
-            row_cells = []
-            for c in range(1, last_col + 1):
-                cell = ws.cell(r_idx, c)
-                row_cells.append({
-                    "value": cell.value,
-                    "font": copy(cell.font) if cell.has_style else None,
-                    "fill": copy(cell.fill) if cell.has_style else None,
-                    "alignment": copy(cell.alignment) if cell.has_style else None,
-                    "number_format": cell.number_format if cell.has_style else "General",
-                })
-            rows_snapshot.append((sort_dt, r_idx, row_cells))
+        if len(sortable_rows) > 1:
+            rows_snapshot = []
+            for r_idx in sortable_rows:
+                dt = ws.cell(r_idx, 1).value
+                if isinstance(dt, datetime.datetime):
+                    sort_dt = dt
+                elif isinstance(dt, datetime.date):
+                    sort_dt = datetime.datetime(dt.year, dt.month, dt.day)
+                else:
+                    sort_dt = datetime.datetime(1900, 1, 1)
 
-        rows_snapshot.sort(key=lambda item: item[0], reverse=True)
+                row_vals = []
+                for c in range(1, last_col + 1):
+                    cell = ws.cell(r_idx, c)
+                    val = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
+                    row_vals.append((
+                        val,
+                        copy(cell.font) if cell.has_style else None,
+                        copy(cell.fill) if cell.has_style else None,
+                        copy(cell.alignment) if cell.has_style else None,
+                        cell.number_format if cell.has_style else "General",
+                    ))
+                rows_snapshot.append((sort_dt, row_vals))
 
-        for offset, (_, _, row_cells) in enumerate(rows_snapshot):
-            target_r = sort_start + offset
-            for c_idx, cell_info in enumerate(row_cells, start=1):
-                dst = ws.cell(target_r, c_idx)
-                dst.value = cell_info["value"]
-                if cell_info["font"]:
-                    dst.font = cell_info["font"]
-                if cell_info["fill"]:
-                    dst.fill = cell_info["fill"]
-                if cell_info["alignment"]:
-                    dst.alignment = cell_info["alignment"]
-                dst.number_format = cell_info["number_format"]
-                dst.border = copy(THIN_BORDER)
+            rows_snapshot.sort(key=lambda item: item[0], reverse=True)
 
-    for r_idx in range(1, ws.max_row + 1):
+            for target_r, (_, row_vals) in zip(sortable_rows, rows_snapshot):
+                for c_idx, (val, fnt, fl, aln, nf) in enumerate(row_vals, start=1):
+                    dst = ws.cell(target_r, c_idx)
+                    if not isinstance(dst, openpyxl.cell.cell.MergedCell):
+                        dst.value = val
+                    if fnt:
+                        dst.font = fnt
+                    if fl:
+                        dst.fill = fl
+                    if aln:
+                        dst.alignment = aln
+                    dst.number_format = nf
+                    dst.border = THIN_BORDER
+
+    # Bordures uniquement sur la zone utile insérée/triée (évite de parcourir tout le classeur)
+    max_border_row = min(ws.max_row, insert_row + num_new + 150)
+    for r_idx in range(1, max_border_row + 1):
         for c in range(1, last_col + 1):
-            ws.cell(r_idx, c).border = copy(THIN_BORDER)
+            ws.cell(r_idx, c).border = THIN_BORDER
 
     out_buf = io.BytesIO()
     wb.save(out_buf)
