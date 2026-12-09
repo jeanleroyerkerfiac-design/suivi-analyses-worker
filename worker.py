@@ -322,8 +322,10 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                 dst = ws.cell(r, c)
                 if not isinstance(dst, openpyxl.cell.cell.MergedCell):
                     if src.has_style:
-                        dst.font = src.font
-                        dst.alignment = src.alignment
+                        if src.font is not None:
+                            dst.font = copy(src.font)
+                        if src.alignment is not None:
+                            dst.alignment = copy(src.alignment)
                         dst.number_format = src.number_format
                     dst.fill = TRANSPARENT_FILL
                 dst.border = THIN_BORDER
@@ -432,7 +434,7 @@ def process_endpoint():
 
 @app.route("/", methods=["GET"])
 def health():
-    return "Worker Python actif (v-trace)", 200
+    return "Worker Python actif (v-font-copy)", 200
 
 
 if __name__ == "__main__":
