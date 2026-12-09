@@ -3,6 +3,7 @@ import datetime
 import io
 import os
 import re
+import unicodedata
 import zipfile
 from copy import copy
 
@@ -21,33 +22,65 @@ RED_FILL = PatternFill(start_color="FF0000", end_color="FF0000", fill_type="soli
 THIN_BLACK = Side(border_style="thin", color="000000")
 THIN_BORDER = Border(left=THIN_BLACK, right=THIN_BLACK, top=THIN_BLACK, bottom=THIN_BLACK)
 
-PARAM_TO_COL = {
-    "ph à 20": "L",
-    "azote total kjeldahl": "M",
-    "nitrites + nitrates": "N",
-    "nitrites": "O",
-    "nitrates calculés": "P",
-    "azote global": "Q",
-    "phosphore": "R",
-    "dbo5": "S",
-    "st-dco": "T",
-    "dco": "T",
-    "mes": "U",
-    "indice hydrocarbure": "V",
-    "cot": "W",
-    "date d'analyse cot": "X",
-    "couleur": "Y",
-    "ph au moment de la mesure couleur": "Z",
-    "arsenic": "AA",
-    "cadmium": "AB",
-    "chrome": "AC",
-    "cuivre": "AD",
-    "nickel": "AE",
-    "plomb": "AF",
-    "zinc": "AG",
-    "mercure": "AH",
-    "métaux totaux": "AI",
+# Correspondances entre clés extraites des rapports PDF et libellés d'en-têtes Excel
+PARAM_ALIASES = {
+    "date_prelevement": ["jour du prelevement", "date d'echantillonnage", "date echantillonnage"],
+    "fichier": ["name of the file", "nom et type du fichier", "fichier"],
+    "produit": ["produit"],
+    "num_lot": ["n°lot", "n° lot", "numero de lot", "lot"],
+    "ref_analyse": ["ref analyse", "reference analyse", "rapport d'analyse"],
+    "code_labo": ["cod ech labo", "code echantillon", "numero d'identification"],
+    "ms": ["matiere seche ms", "ms (en% du poids brut)", "matiere seche"],
+    "mo": ["matiere organique mo", "mo (en % du poids brut)"],
+    "ph": ["ph (eau)", "ph a 20", "ph"],
+    "conductivite": ["conductivite ms/cm", "conductivite"],
+    "ntk": ["azote total ou ntk", "azote total kjeldahl", "ntk"],
+    "nh4": ["azote ammoniacal nh4", "nh4"],
+    "no3": ["azote nitrique no3", "no3"],
+    "n_global": ["azote global"],
+    "p2o5": ["phosphore p2o5", "phosphore"],
+    "cao": ["calcium cao", "calcium"],
+    "mgo": ["magnesiummgo", "magnesium mgo", "magnesium"],
+    "k2o": ["potassium k2o", "potassium"],
+    "na2o": ["sodium na2o", "sodium"],
+    "so3": ["soufre so3", "soufre"],
+    "cd": ["cadmium cd", "cadmium"],
+    "cr": ["chrome cr", "chrome"],
+    "cr6": ["chrome vi"],
+    "cu": ["cuivre cu", "cuivre"],
+    "hg": ["mercure hg", "mercure"],
+    "ni": ["nickel ni", "nickel"],
+    "pb": ["plomb pb", "plomb"],
+    "se": ["selenium se", "selenium"],
+    "zn": ["zinc zn", "zinc"],
+    "as": ["arsenic as", "arsenic"],
+    "mn": ["manganaise mn", "manganese mn", "manganese"],
+    "b": ["bore b", "bore"],
+    "tl": ["thallium tl", "thallium"],
+    "v": ["vanadium v", "vanadium"],
+    "cl": ["chlore cl", "chlore"],
+    "hap_16": ["total 16 hap", "16 hap"],
+    "fluoranthene": ["fluoranthene"],
+    "benzo_b_fluoranthene": ["benzo(b)fluoranthene"],
+    "benzo_a_pyrene": ["benzo(a)pyrene"],
+    "somme_7_pcb": ["somme 7 pcb", "total 7 pcb"],
+    "ismo": ["ismo % de la matiere organique", "ismo"],
+    "ecoli": ["coliformes thermotolerants", "e.coli", "escherichia coli"],
+    "salmonella": ["salmonella"],
+    "enterocoques": ["enteroccoques", "enterocoques"],
+    "listeria": ["listeria monocytogenes", "listeria"],
+    "clostridium": ["clostridium perfingens", "clostridium perfringens"],
+    "helminthes": ["oeufs d'helminthes", "helminthes"],
 }
+
+
+def normalize_text(text):
+    if text is None:
+        return ""
+    s = unicodedata.normalize("NFKD", str(text))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
 
 
 def parse_date_fr(text):
@@ -68,7 +101,7 @@ def parse_date_fr(text):
 def parse_numeric_or_limit(raw_val):
     if raw_val is None:
         return None, False
-    s = raw_val.strip().replace(",", ".")
+    s = str(raw_val).strip().replace(",", ".")
     if not s:
         return None, False
     if s.startswith("<"):
@@ -87,75 +120,45 @@ def extract_pdf_data(pdf_bytes, filename):
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in full_text.splitlines() if ln.strip()]
     joined = "\n".join(lines)
 
-    entry = {
-        "B": filename,
-        "_uncertain_cols": set(),
+    extracted = {
+        "fichier": filename,
+        "_uncertain_keys": set(),
     }
 
     m_rep = re.search(r"RAPPORT D'ANALYSE\s+([A-Z0-9/_-]+)", joined, re.IGNORECASE)
     if m_rep:
-        entry["C"] = m_rep.group(1).strip()
+        extracted["ref_analyse"] = m_rep.group(1).strip()
 
     m_dos = re.search(r"Numéro de dossier\s*:\s*([^\n]+)", joined, re.IGNORECASE)
     if m_dos:
-        entry["D"] = m_dos.group(1).strip()
+        extracted["num_lot"] = m_dos.group(1).strip()
 
     m_id = re.search(r"Numéro d'identification\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
     if m_id:
-        entry["E"] = m_id.group(1).strip()
+        extracted["code_labo"] = m_id.group(1).strip()
 
     m_date = re.search(r"Date d'échantillonnage\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
     if m_date:
         dt = parse_date_fr(m_date.group(1))
         if dt:
-            entry["A"] = dt
-
-    m_heure = re.search(r"le\s+\d{2}[./-]\d{2}[./-]\d{2,4}\s*(?:à|0)?\s*(\d{1,2}[hH:]\d{2})", joined)
-    if m_heure:
-        entry["F"] = m_heure.group(1).lower().replace("h", ":")
-
-    m_temp = re.search(r"température[^:]*:\s*(-?\d+(?:[.,]\d+)?)\s*°?C", joined, re.IGNORECASE)
-    if m_temp:
-        val_temp, _ = parse_numeric_or_limit(m_temp.group(1))
-        entry["G"] = val_temp
-
-    m_rec = re.search(r"Réception le\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_rec:
-        entry["H"] = m_rec.group(1).strip()
-
-    m_drap = re.search(r"Date du rapport\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_drap:
-        dt_r = parse_date_fr(m_drap.group(1))
-        if dt_r:
-            entry["I"] = dt_r
-
-    m_ech = re.search(r"Echantillonneur\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_ech:
-        entry["J"] = m_ech.group(1).strip()
-
-    m_val = re.search(r"validés électroniquement par\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_val:
-        entry["K"] = m_val.group(1).strip()
+            extracted["date_prelevement"] = dt
 
     for idx, line in enumerate(lines):
-        low = line.lower()
-        for key, col_letter in PARAM_TO_COL.items():
-            if key in low:
-                candidate_zone = " ".join(lines[idx : min(idx + 3, len(lines))])
-                if col_letter == "X":
-                    dt_cot = parse_date_fr(candidate_zone)
-                    if dt_cot and "X" not in entry:
-                        entry["X"] = dt_cot
-                else:
-                    m_num = re.search(r"([<>]?\s*\d+(?:[.,]\d+)?)", candidate_zone)
-                    if m_num and col_letter not in entry:
-                        parsed, is_uncertain = parse_numeric_or_limit(m_num.group(1))
-                        if parsed is not None:
-                            entry[col_letter] = parsed
-                            if is_uncertain:
-                                entry["_uncertain_cols"].add(col_letter)
+        low = normalize_text(line)
+        for key, aliases in PARAM_ALIASES.items():
+            if key in extracted or key in ("date_prelevement", "fichier", "ref_analyse", "num_lot", "code_labo"):
+                continue
+            if any(alias in low for alias in aliases):
+                zone = " ".join(lines[idx : min(idx + 3, len(lines))])
+                m_num = re.search(r"([<>]?\s*\d+(?:[.,]\d+)?)", zone)
+                if m_num:
+                    parsed, is_uncertain = parse_numeric_or_limit(m_num.group(1))
+                    if parsed is not None:
+                        extracted[key] = parsed
+                        if is_uncertain:
+                            extracted["_uncertain_keys"].add(key)
 
-    return entry
+    return extracted
 
 
 def collect_reports_from_payload(reports):
@@ -173,23 +176,92 @@ def collect_reports_from_payload(reports):
     return extracted
 
 
-def find_threshold_row(ws):
-    for r_idx in range(1, ws.max_row + 1):
-        row_txt = " ".join(str(ws.cell(r_idx, c).value or "") for c in range(1, 6))
-        if "Socle Commun A1-Amendement Organique" in row_txt:
-            return r_idx
-    for r_idx in range(1, ws.max_row + 1):
-        row_txt = " ".join(str(ws.cell(r_idx, c).value or "") for c in range(1, 6))
-        if "Seuils" in row_txt:
-            return r_idx
+def detect_param_header_row(ws, max_col):
+    """Repère dynamiquement la ligne décrivant les paramètres / colonnes à renseigner."""
+    best_row = 2
+    best_score = -1
+    scan_limit = min(ws.max_row, 25)
+    for r in range(1, scan_limit + 1):
+        non_empty = 0
+        has_date_or_file = False
+        for c in range(1, max_col + 1):
+            val = ws.cell(r, c).value
+            if val is not None and str(val).strip() != "":
+                non_empty += 1
+                norm = normalize_text(val)
+                if "prelevement" in norm or "name of the file" in norm or "produit" in norm:
+                    has_date_or_file = True
+        score = non_empty + (50 if has_date_or_file else 0)
+        if score > best_score:
+            best_score = score
+            best_row = r
+    return best_row
+
+
+def build_column_map(ws, header_row, max_col):
+    """Associe dynamiquement chaque clé de paramètre à l'index de colonne existant."""
+    header_by_col = {}
+    for c in range(1, max_col + 1):
+        norm = normalize_text(ws.cell(header_row, c).value)
+        if norm:
+            header_by_col[c] = norm
+
+    key_to_col = {}
+    for key, aliases in PARAM_ALIASES.items():
+        for alias in aliases:
+            norm_alias = normalize_text(alias)
+            matched_col = None
+            for c, h_norm in header_by_col.items():
+                if h_norm == norm_alias or norm_alias in h_norm:
+                    matched_col = c
+                    break
+            if matched_col is not None:
+                key_to_col[key] = matched_col
+                break
+    return key_to_col
+
+
+def find_threshold_row(ws, max_col):
+    """Repère la ligne 'Socle Commun A1-Amendement Organique' ou à défaut 'Seuils'."""
+    for target in ("socle commun a1-amendement organique", "seuils"):
+        for r_idx in range(1, min(ws.max_row, 30) + 1):
+            row_txt = " ".join(
+                normalize_text(ws.cell(r_idx, c).value)
+                for c in range(1, min(max_col, 15) + 1)
+                if ws.cell(r_idx, c).value is not None
+            )
+            if target in row_txt:
+                return r_idx
     return None
+
+
+def detect_first_data_row(ws, header_row, threshold_row, max_col):
+    """
+    Détermine la ligne où commencent les données de prélèvements,
+    en sautant les lignes d'en-têtes, fréquences, seuils et lignes vides d'en-tête.
+    """
+    start_search = max(header_row + 1, (threshold_row or 0) + 1)
+    for r in range(start_search, ws.max_row + 1):
+        val_a = ws.cell(r, 1).value
+        val_b = ws.cell(r, 2).value
+        val_c = ws.cell(r, 3).value
+        if isinstance(val_a, (datetime.datetime, datetime.date)):
+            return r
+        if any(v is not None and str(v).strip() != "" for v in (val_a, val_b, val_c)):
+            norm_a = normalize_text(val_a)
+            if not any(
+                kw in norm_a
+                for kw in ("frequence", "socle", "circulaire", "avis du", "nfu", "seuils")
+            ):
+                return r
+    return start_search
 
 
 def exceeds_threshold(val, spec_str):
     if not isinstance(val, (int, float)) or spec_str is None:
         return False
-    s = str(spec_str).strip()
-    if s in ("", "-"):
+    s = str(spec_str).strip().replace(",", ".")
+    if s in ("", "-", "/"):
         return False
     m_range = re.match(r"^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$", s)
     if m_range:
@@ -202,53 +274,34 @@ def exceeds_threshold(val, spec_str):
     return False
 
 
-def get_merged_non_anchors(ws):
-    blocked = set()
-    for rng in ws.merged_cells.ranges:
-        for r in range(rng.min_row, rng.max_row + 1):
-            for c in range(rng.min_col, rng.max_col + 1):
-                if not (r == rng.min_row and c == rng.min_col):
-                    blocked.add((r, c))
-    return blocked
-
-
-def is_row_in_merged_range(ws, row_idx):
-    for rng in ws.merged_cells.ranges:
-        if rng.min_row <= row_idx <= rng.max_row:
-            return True
-    return False
-
-
-def safe_set_value(ws, row, col, value, blocked):
-    if (row, col) in blocked:
-        return
-    cell = ws.cell(row, col)
-    if isinstance(cell, openpyxl.cell.cell.MergedCell):
-        return
-    cell.value = value
+def is_formula(val):
+    return isinstance(val, str) and val.startswith("=")
 
 
 def update_workbook(excel_bytes, sheet_name, new_entries):
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
 
-    last_col = min(max(35, ws.max_column), 60)
-    threshold_row = find_threshold_row(ws)
-    insert_row = 3
+    max_col = ws.max_column
+    header_row = detect_param_header_row(ws, max_col)
+    threshold_row = find_threshold_row(ws, max_col)
+    first_data_row = detect_first_data_row(ws, header_row, threshold_row, max_col)
+    key_to_col = build_column_map(ws, header_row, max_col)
+
     num_new = len(new_entries)
+    insert_row = first_data_row
 
     if num_new > 0:
         ws.insert_rows(insert_row, amount=num_new)
-        ref_row = insert_row + num_new
-        blocked = get_merged_non_anchors(ws)
+        ref_row = min(insert_row + num_new, ws.max_row)
 
         for idx, entry in enumerate(new_entries):
             r = insert_row + idx
-            if ref_row <= ws.max_row and ws.row_dimensions[ref_row].height:
+            if ws.row_dimensions[ref_row].height:
                 ws.row_dimensions[r].height = ws.row_dimensions[ref_row].height
-            uncertain_cols = entry.get("_uncertain_cols", set())
+            uncertain_keys = entry.get("_uncertain_keys", set())
 
-            for c in range(1, last_col + 1):
+            for c in range(1, max_col + 1):
                 src = ws.cell(ref_row, c)
                 dst = ws.cell(r, c)
                 if not isinstance(dst, openpyxl.cell.cell.MergedCell):
@@ -259,32 +312,32 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     dst.fill = TRANSPARENT_FILL
                 dst.border = THIN_BORDER
 
-            for col_letter, val in entry.items():
-                if col_letter.startswith("_") or val is None:
+            for key, val in entry.items():
+                if key.startswith("_") or val is None:
                     continue
-                c = openpyxl.utils.column_index_from_string(col_letter)
-                safe_set_value(ws, r, c, val, blocked)
-
+                c = key_to_col.get(key)
+                if not c:
+                    continue
                 cell = ws.cell(r, c)
-                if not isinstance(cell, openpyxl.cell.cell.MergedCell):
-                    spec_val = ws.cell(threshold_row, c).value if threshold_row else None
-                    if exceeds_threshold(val, spec_val):
-                        cell.fill = RED_FILL
-                        fnt = copy(cell.font) if cell.font else Font()
-                        fnt.bold = True
-                        cell.font = fnt
-                    elif col_letter in uncertain_cols:
-                        cell.fill = YELLOW_FILL
-                    else:
-                        cell.fill = ORANGE_FILL
+                if isinstance(cell, openpyxl.cell.cell.MergedCell):
+                    continue
+                cell.value = val
 
+                spec_val = ws.cell(threshold_row, c).value if threshold_row else None
+                if exceeds_threshold(val, spec_val):
+                    cell.fill = RED_FILL
+                    fnt = copy(cell.font) if cell.font else Font()
+                    fnt.bold = True
+                    cell.font = fnt
+                elif key in uncertain_keys:
+                    cell.fill = YELLOW_FILL
+                else:
+                    cell.fill = ORANGE_FILL
+
+        # Tri chronologique décroissant : nouvelles lignes + 150 lignes suivantes (jamais les en-têtes)
         sort_start = insert_row
         sort_end = min(insert_row + num_new + 150 - 1, ws.max_row)
-
-        sortable_rows = [
-            r_idx for r_idx in range(sort_start, sort_end + 1)
-            if not is_row_in_merged_range(ws, r_idx)
-        ]
+        sortable_rows = [r_idx for r_idx in range(sort_start, sort_end + 1) if r_idx >= first_data_row]
 
         if len(sortable_rows) > 1:
             rows_snapshot = []
@@ -298,11 +351,11 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     sort_dt = datetime.datetime(1900, 1, 1)
 
                 row_vals = []
-                for c in range(1, last_col + 1):
+                for c in range(1, max_col + 1):
                     cell = ws.cell(r_idx, c)
-                    val = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
+                    raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
                     row_vals.append((
-                        val,
+                        raw_v,
                         copy(cell.font) if cell.has_style else None,
                         copy(cell.fill) if cell.has_style else None,
                         copy(cell.alignment) if cell.has_style else None,
@@ -315,7 +368,7 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
             for target_r, (_, row_vals) in zip(sortable_rows, rows_snapshot):
                 for c_idx, (val, fnt, fl, aln, nf) in enumerate(row_vals, start=1):
                     dst = ws.cell(target_r, c_idx)
-                    if not isinstance(dst, openpyxl.cell.cell.MergedCell):
+                    if not isinstance(dst, openpyxl.cell.cell.MergedCell) and not is_formula(val):
                         dst.value = val
                     if fnt:
                         dst.font = fnt
@@ -326,9 +379,9 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     dst.number_format = nf
                     dst.border = THIN_BORDER
 
-    max_border_row = min(ws.max_row, insert_row + num_new + 150)
-    for r_idx in range(1, max_border_row + 1):
-        for c in range(1, last_col + 1):
+    # Bordures noires fines sur toutes les cellules du tableau (de la col 1 à max_col)
+    for r_idx in range(1, ws.max_row + 1):
+        for c in range(1, max_col + 1):
             ws.cell(r_idx, c).border = THIN_BORDER
 
     out_buf = io.BytesIO()
