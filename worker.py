@@ -307,8 +307,8 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                 dst = ws.cell(r, c)
                 if not isinstance(dst, openpyxl.cell.cell.MergedCell):
                     if src.has_style:
-                        dst.font = src.font
-                        dst.alignment = src.alignment
+                        dst.font = copy(src.font)
+                        dst.alignment = copy(src.alignment)
                         dst.number_format = src.number_format
                     dst.fill = TRANSPARENT_FILL
                 dst.border = THIN_BORDER
@@ -356,9 +356,9 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
                     row_vals.append((
                         raw_v,
-                        cell.font if cell.has_style else None,
-                        cell.fill if cell.has_style else None,
-                        cell.alignment if cell.has_style else None,
+                        copy(cell.font) if cell.has_style else None,
+                        copy(cell.fill) if cell.has_style else None,
+                        copy(cell.alignment) if cell.has_style else None,
                         cell.number_format if cell.has_style else "General",
                     ))
                 rows_snapshot.append((sort_dt, order_idx, row_vals))
