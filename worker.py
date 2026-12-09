@@ -270,6 +270,27 @@ def safe_ts(dt):
         return (dt - datetime.datetime(1970, 1, 1)).total_seconds()
 
 
+def snapshot_fill(cell):
+    if not cell.has_style or cell.fill is None or cell.fill.fill_type is None:
+        return None
+    color_val = None
+    if cell.fill.start_color is not None:
+        color_val = cell.fill.start_color.rgb or cell.fill.start_color.theme
+    return (cell.fill.fill_type, str(color_val) if color_val is not None else None)
+
+
+def restore_fill(cell, fill_info):
+    if not fill_info:
+        cell.fill = TRANSPARENT_FILL
+        return
+    f_type, c_val = fill_info
+    if c_val and len(c_val) in (6, 8) and all(ch in "0123456789abcdefABCDEF" for ch in c_val):
+        rgb = c_val[-6:]
+        cell.fill = PatternFill(start_color=rgb, end_color=rgb, fill_type=f_type)
+    else:
+        cell.fill = PatternFill(fill_type=f_type)
+
+
 def update_workbook(excel_bytes, sheet_name, new_entries):
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
@@ -349,7 +370,7 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
                     row_vals.append((
                         raw_v,
-                        cell.fill if cell.has_style else TRANSPARENT_FILL,
+                        snapshot_fill(cell),
                         bool(cell.has_style and cell.font and cell.font.bold),
                         cell.number_format if cell.has_style else "General",
                     ))
@@ -359,11 +380,11 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
 
             for target_r, (_, _, row_vals) in zip(sortable_rows, rows_snapshot):
                 touched_rows.add(target_r)
-                for c_idx, (val, fl, is_bold, nf) in enumerate(row_vals, start=1):
+                for c_idx, (val, fl_info, is_bold, nf) in enumerate(row_vals, start=1):
                     dst = ws.cell(target_r, c_idx)
                     if not isinstance(dst, openpyxl.cell.cell.MergedCell) and not is_formula(val):
                         dst.value = val
-                    dst.fill = fl
+                    restore_fill(dst, fl_info)
                     if is_bold and not (dst.font and dst.font.bold):
                         fnt = copy(dst.font) if dst.font else Font()
                         fnt.bold = True
