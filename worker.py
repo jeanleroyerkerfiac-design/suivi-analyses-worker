@@ -24,26 +24,26 @@ THIN_BLACK = Side(border_style="thin", color="000000")
 THIN_BORDER = Border(left=THIN_BLACK, right=THIN_BLACK, top=THIN_BLACK, bottom=THIN_BLACK)
 
 PARAM_ALIASES = {
-    "date_prelevement": ["jour du prelevement", "date d'echantillonnage", "date echantillonnage"],
+    "date_prelevement": ["jour du prelevement", "date de prelevement", "date d'echantillonnage", "date echantillonnage"],
     "fichier": ["name of the file", "nom et type du fichier", "fichier"],
-    "produit": ["produit"],
-    "num_lot": ["n°lot", "n° lot", "numero de lot", "lot"],
-    "ref_analyse": ["ref analyse", "reference analyse", "rapport d'analyse"],
-    "code_labo": ["cod ech labo", "code echantillon", "numero d'identification"],
+    "produit": ["produit", "type"],
+    "num_lot": ["n°lot", "n° lot", "numero de lot", "reference", "numero de dossier", "lot"],
+    "ref_analyse": ["ref analyse", "reference analyse", "rapport d'analyses", "rapport d'analyse", "n lims"],
+    "code_labo": ["cod ech labo", "code echantillon", "n echantillon", "numero d'identification"],
     "ms": ["matiere seche ms", "ms (en% du poids brut)", "matiere seche"],
-    "mo": ["matiere organique mo", "mo (en % du poids brut)"],
-    "ph": ["ph (eau)", "ph a 20", "ph"],
+    "mo": ["matiere organique mo", "matiere organique sur sec", "mo (en % du poids brut)"],
+    "ph": ["ph (eau)", "ph extrait a l'eau", "ph"],
     "conductivite": ["conductivite ms/cm", "conductivite"],
-    "ntk": ["azote total ou ntk", "azote total kjeldahl", "ntk"],
-    "nh4": ["azote ammoniacal nh4", "nh4"],
-    "no3": ["azote nitrique no3", "no3"],
-    "n_global": ["azote global"],
-    "p2o5": ["phosphore p2o5", "phosphore"],
-    "cao": ["calcium cao", "calcium"],
-    "mgo": ["magnesiummgo", "magnesium mgo", "magnesium"],
-    "k2o": ["potassium k2o", "potassium"],
-    "na2o": ["sodium na2o", "sodium"],
-    "so3": ["soufre so3", "soufre"],
+    "ntk": ["azote total ou ntk", "azote total dumas", "azote total kjeldahl", "ntk"],
+    "nh4": ["azote ammoniacal nh4", "azote ammoniacal", "nh4"],
+    "no3": ["azote nitrique no3", "azote nitrique", "no3"],
+    "n_global": ["azote organique", "azote global"],
+    "p2o5": ["phosphore p2o5", "phosphore (p2o5) total", "phosphore"],
+    "cao": ["calcium cao", "calcium (cao) total", "calcium"],
+    "mgo": ["magnesiummgo", "magnesium (mgo) total", "magnesium mgo", "magnesium"],
+    "k2o": ["potassium k2o", "potassium (k2o) total", "potassium"],
+    "na2o": ["sodium na2o", "sodium (na2o) total", "sodium"],
+    "so3": ["soufre so3", "soufre (so3) total", "soufre"],
     "cd": ["cadmium cd", "cadmium"],
     "cr": ["chrome cr", "chrome"],
     "cr6": ["chrome vi"],
@@ -103,8 +103,9 @@ def parse_numeric_or_limit(raw_val):
     s = str(raw_val).strip().replace(",", ".")
     if not s:
         return None, False
-    if s.startswith("<"):
-        return s, False
+    m_lim = re.match(r"^<\s*(\d+(?:\.\d+)?)$", s)
+    if m_lim:
+        return f"<{m_lim.group(1)}", False
     try:
         if "." in s:
             return float(s), False
@@ -124,32 +125,49 @@ def extract_pdf_data(pdf_bytes, filename):
         "_uncertain_keys": set(),
     }
 
-    m_rep = re.search(r"RAPPORT D'ANALYSE\s+([A-Z0-9/_-]+)", joined, re.IGNORECASE)
-    if m_rep:
-        extracted["ref_analyse"] = m_rep.group(1).strip()
-
-    m_dos = re.search(r"Numéro de dossier\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_dos:
-        extracted["num_lot"] = m_dos.group(1).strip()
-
-    m_id = re.search(r"Numéro d'identification\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
-    if m_id:
-        extracted["code_labo"] = m_id.group(1).strip()
-
-    m_date = re.search(r"Date d'échantillonnage\s*\|?\s*:\s*([^\n]+)", joined, re.IGNORECASE)
+    m_date = re.search(r"Date de pr[ée]l[èe]vement\s*:\s*(\d{2}/\d{2}/\d{4})", joined, re.IGNORECASE)
+    if not m_date:
+        m_date = re.search(r"Date d'[ée]chantillonnage\s*\|?\s*:\s*(\d{2}/\d{2}/\d{4})", joined, re.IGNORECASE)
     if m_date:
         dt = parse_date_fr(m_date.group(1))
         if dt:
             extracted["date_prelevement"] = dt
 
-    for idx, line in enumerate(lines):
+    m_lims = re.search(r"\b(PORL\d+[A-Z0-9_-]*)\b", joined, re.IGNORECASE)
+    if m_lims:
+        extracted["ref_analyse"] = m_lims.group(1).strip()
+
+    m_ech = re.search(r"\bN\s*ECHANTILLON\s+(\d+)\b", joined, re.IGNORECASE)
+    if m_ech:
+        extracted["code_labo"] = m_ech.group(1).strip()
+
+    m_ref = re.search(r"\b(24136_[A-Za-z0-9_-]+)\b", joined)
+    if m_ref:
+        extracted["num_lot"] = m_ref.group(1).strip()
+
+    if re.search(r"Amendement organique", joined, re.IGNORECASE):
+        extracted["produit"] = "Amendement organique"
+
+    # Nettoie les numéros de normes / méthodes / accréditations avant extraction des mesures
+    cleaned_lines = []
+    for ln in lines:
+        ln_clean = re.sub(r"\b(?:NF\s*EN\s*(?:ISO\s*)?|FD\s*U?|MI\s*)\d+(?:[-/]\d+)*(?:\s+et\s+(?:NF\s*EN\s*(?:ISO\s*)?)?\d+(?:[-/]\d+)*)?", " ", ln, flags=re.IGNORECASE)
+        ln_clean = re.sub(r"\b\d{2,3}[/-]\d{2,3}-METH-MOP-\d+\b", " ", ln_clean, flags=re.IGNORECASE)
+        ln_clean = re.sub(r"\s+", " ", ln_clean).strip()
+        if ln_clean:
+            cleaned_lines.append(ln_clean)
+
+    for idx, line in enumerate(cleaned_lines):
         low = normalize_text(line)
         for key, aliases in PARAM_ALIASES.items():
-            if key in extracted or key in ("date_prelevement", "fichier", "ref_analyse", "num_lot", "code_labo"):
+            if key in extracted or key in ("date_prelevement", "fichier", "ref_analyse", "num_lot", "code_labo", "produit"):
                 continue
             if any(alias in low for alias in aliases):
-                zone = " ".join(lines[idx : min(idx + 3, len(lines))])
-                m_num = re.search(r"([<>]?\s*\d+(?:[.,]\d+)?)", zone)
+                zone = " ".join(cleaned_lines[max(0, idx - 1) : min(idx + 2, len(cleaned_lines))])
+                # Cherche en priorité une valeur suivie d'une unité ou précédée d'une valeur numérique isolée
+                m_num = re.search(r"(?:^|\s)(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s*(?:%|g\b|mg\b|µg\b|ms/m\b|unite\b|pH\b|/g\b|/1,5g\b))", zone, re.IGNORECASE)
+                if not m_num:
+                    m_num = re.search(r"(?:^|\s)(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s|$)", zone)
                 if m_num:
                     parsed, is_uncertain = parse_numeric_or_limit(m_num.group(1))
                     if parsed is not None:
@@ -434,7 +452,7 @@ def process_endpoint():
 
 @app.route("/", methods=["GET"])
 def health():
-    return "Worker Python actif (v-font-copy)", 200
+    return "Worker Python actif (v-aurea-extract)", 200
 
 
 if __name__ == "__main__":
