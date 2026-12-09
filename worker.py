@@ -24,41 +24,48 @@ THIN_BLACK = Side(border_style="thin", color="000000")
 THIN_BORDER = Border(left=THIN_BLACK, right=THIN_BLACK, top=THIN_BLACK, bottom=THIN_BLACK)
 
 PARAM_ALIASES = {
-    "date_prelevement": ["jour du prelevement", "date de prelevement", "date d'echantillonnage", "date echantillonnage"],
+    "date_prelevement": ["jour du prelevement", "date de prelevement", "date d'echantillonnage"],
     "fichier": ["name of the file", "nom et type du fichier", "fichier"],
-    "produit": ["produit", "type"],
-    "num_lot": ["n°lot", "n° lot", "numero de lot", "reference", "numero de dossier", "lot"],
+    "produit": ["produit"],
+    "num_lot": ["n°lot", "n° lot", "numero de lot", "reference"],
     "ref_analyse": ["ref analyse", "reference analyse", "rapport d'analyses", "rapport d'analyse", "n lims"],
     "code_labo": ["cod ech labo", "code echantillon", "n echantillon", "numero d'identification"],
-    "ms": ["matiere seche ms", "ms (en% du poids brut)", "matiere seche"],
-    "mo": ["matiere organique mo", "matiere organique sur sec", "mo (en % du poids brut)"],
-    "ph": ["ph (eau)", "ph extrait a l'eau", "ph"],
+    "ms": ["matiere seche ms", "ms (en% du poids brut)"],
+    "mo": ["matiere organique mo", "mo (en % du poids brut)"],
+    "ph": ["ph (eau)", "ph extrait a l'eau"],
     "conductivite": ["conductivite ms/cm", "conductivite"],
-    "ntk": ["azote total ou ntk", "azote total dumas", "azote total kjeldahl", "ntk"],
-    "nh4": ["azote ammoniacal nh4", "azote ammoniacal", "nh4"],
-    "no3": ["azote nitrique no3", "azote nitrique", "no3"],
-    "n_global": ["azote organique", "azote global"],
-    "p2o5": ["phosphore p2o5", "phosphore (p2o5) total", "phosphore"],
-    "cao": ["calcium cao", "calcium (cao) total", "calcium"],
-    "mgo": ["magnesiummgo", "magnesium (mgo) total", "magnesium mgo", "magnesium"],
-    "k2o": ["potassium k2o", "potassium (k2o) total", "potassium"],
-    "na2o": ["sodium na2o", "sodium (na2o) total", "sodium"],
-    "so3": ["soufre so3", "soufre (so3) total", "soufre"],
-    "cd": ["cadmium cd", "cadmium"],
-    "cr": ["chrome cr", "chrome"],
+    "ntk": ["azote total ou ntk", "azote total dumas", "azote total kjeldahl"],
+    "nh4": ["azote ammoniacal nh4", "azote ammoniacal"],
+    "no3": ["azote nitrique no3", "azote nitrique"],
+    "n_global": ["azote global"],
+    "p2o5": ["phosphore p2o5", "phosphore (p2o5) total"],
+    "cao": ["calcium cao", "calcium (cao) total"],
+    "mgo": ["magnesiummgo", "magnesium (mgo) total", "magnesium mgo"],
+    "k2o": ["potassium k2o", "potassium (k2o) total"],
+    "na2o": ["sodium na2o", "sodium (na2o) total"],
+    "so3": ["soufre so3", "soufre (so3) total"],
+    "cd": ["cadmium cd"],
+    "cr": ["chrome cr"],
     "cr6": ["chrome vi"],
-    "cu": ["cuivre cu", "cuivre"],
-    "hg": ["mercure hg", "mercure"],
-    "ni": ["nickel ni", "nickel"],
-    "pb": ["plomb pb", "plomb"],
-    "se": ["selenium se", "selenium"],
-    "zn": ["zinc zn", "zinc"],
-    "as": ["arsenic as", "arsenic"],
-    "mn": ["manganaise mn", "manganese mn", "manganese"],
-    "b": ["bore b", "bore"],
-    "tl": ["thallium tl", "thallium"],
-    "v": ["vanadium v", "vanadium"],
-    "cl": ["chlore cl", "chlore"],
+    "cu": ["cuivre cu"],
+    "hg": ["mercure hg"],
+    "ni": ["nickel ni"],
+    "pb": ["plomb pb"],
+    "se": ["selenium se"],
+    "zn": ["zinc zn"],
+    "as": ["arsenic as"],
+    "mn": ["manganaise mn", "manganese mn"],
+    "b": ["bore b"],
+    "tl": ["thallium tl"],
+    "v": ["vanadium v"],
+    "cl": ["chlore cl"],
+    "films_pse": ["films +pse >5mm", "films et pse > 5 mm"],
+    "autres_plastiques": ["autres plastiques >5mm", "autres plastiques > 5mm"],
+    "verres_metaux": ["verres + metaux >2mm", "verres et metaux > 2 mm"],
+    "plastique_total": ["plastique >2mm", "total synthetiques>2mm"],
+    "verres_seuls": ["verres >2mm"],
+    "metaux_seuls": ["metaux >2mm"],
+    "inertes_total": ["verres + metaux + plastiques > 2 mm"],
     "hap_16": ["total 16 hap", "16 hap"],
     "fluoranthene": ["fluoranthene"],
     "benzo_b_fluoranthene": ["benzo(b)fluoranthene"],
@@ -97,27 +104,68 @@ def parse_date_fr(text):
         return None
 
 
-def parse_numeric_or_limit(raw_val):
-    if raw_val is None:
-        return None, False
-    s = str(raw_val).strip().replace(",", ".")
-    if not s:
-        return None, False
-    m_lim = re.match(r"^<\s*(\d+(?:\.\d+)?)$", s)
-    if m_lim:
-        return f"<{m_lim.group(1)}", False
+def _to_number(num_str):
+    cleaned = num_str.replace(" ", "").replace(",", ".")
+    if "." in cleaned:
+        return float(cleaned)
+    return int(cleaned)
+
+
+def _extract_aurea_row_values(line):
+    """
+    Extrait (val_sec, unit_sec, val_brut, unit_brut) depuis une ligne Auréa.
+    Exemple : 'NF EN 13654-2 17,1 g N/kg# 17 9,6 g N/kgAzote total Dumas'
+    """
+    # Retire les préfixes de norme / méthode au début de ligne
+    s = re.sub(
+        r"^(?:NF\s*EN\s*(?:ISO\s*)?\d+(?:[-/]\d+)*(?:\s+et\s+(?:NF\s*EN\s*(?:ISO\s*)?)?\d+(?:[-/]\d+)*)?(?:\s+[a-z]+\s+\d{4}(?:\s*\([^)]*\))?)?|FD\s*U?\s*\d+(?:[-/]\d+)*|MI\s*[\d/]+-METH-MOP-\d+(?:\s+et\s+[\d/]+-METH-MOP-\d+)?|M[eé]thode\s+interne\s+[\d/]+-METH-MOP-\d+|Calcul)\s*",
+        "",
+        line,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    # Pattern typique : <val_sec> <unit_sec>? [#]? <site_code>? <val_brut> <unit_brut> <label>
+    m = re.match(
+        r"^(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(%|g(?:\s+[A-Za-z0-9]+)?/kg|mg(?:\s+[A-Za-z]+)?/kg|µg/kg|mS/m|unit[eé]\s*pH|/g\s*MB|/1,5g\s*MB)?\s*(?:#\s*)?(?:\b(?:17|33C|45)\b\s+)?(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)?\s*(%|g(?:\s+[A-Za-z0-9]+)?/kg|mg(?:\s+[A-Za-z]+)?/kg|mg/t\s*MB|µg/kg|mS/m|unit[eé]\s*pH|/g\s*MB|/1,5g\s*MB)?\s*(.+)$",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    return {
+        "val_sec": m.group(1),
+        "unit_sec": (m.group(2) or "").strip(),
+        "val_brut": m.group(3),
+        "unit_brut": (m.group(4) or "").strip(),
+        "label": (m.group(5) or "").strip(),
+    }
+
+
+def _format_val(raw_num_str, scale=1.0):
+    if raw_num_str is None:
+        return None
+    s = raw_num_str.strip().replace(" ", "").replace(",", ".")
+    is_lt = s.startswith("<")
+    num_part = s[1:].strip() if is_lt else s
     try:
-        if "." in s:
-            return float(s), False
-        return int(s), False
+        val = float(num_part) * scale
+        if abs(val - round(val)) < 1e-9 and scale == 1.0 and "." not in num_part:
+            val_fmt = str(int(round(val)))
+        else:
+            val_fmt = f"{val:.6g}"
+        return f"<{val_fmt}" if is_lt else float(val_fmt)
     except ValueError:
-        return s, True
+        return raw_num_str
 
 
 def extract_pdf_data(pdf_bytes, filename):
     reader = PdfReader(io.BytesIO(pdf_bytes))
-    full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
-    lines = [re.sub(r"\s+", " ", ln).strip() for ln in full_text.splitlines() if ln.strip()]
+    lines = []
+    for page in reader.pages:
+        for ln in (page.extract_text() or "").splitlines():
+            s = re.sub(r"\s+", " ", ln).strip()
+            if s:
+                lines.append(s)
     joined = "\n".join(lines)
 
     extracted = {
@@ -125,7 +173,10 @@ def extract_pdf_data(pdf_bytes, filename):
         "_uncertain_keys": set(),
     }
 
+    # Date de prélèvement : souvent placée juste après le n° de commande sur les rapports Auréa
     m_date = re.search(r"Date de pr[ée]l[èe]vement\s*:\s*(\d{2}/\d{2}/\d{4})", joined, re.IGNORECASE)
+    if not m_date:
+        m_date = re.search(r"\b(\d{2}/\d{2}/\d{4})\s*\(i\)", joined)
     if not m_date:
         m_date = re.search(r"Date d'[ée]chantillonnage\s*\|?\s*:\s*(\d{2}/\d{2}/\d{4})", joined, re.IGNORECASE)
     if m_date:
@@ -148,32 +199,102 @@ def extract_pdf_data(pdf_bytes, filename):
     if re.search(r"Amendement organique", joined, re.IGNORECASE):
         extracted["produit"] = "Amendement organique"
 
-    # Nettoie les numéros de normes / méthodes / accréditations avant extraction des mesures
-    cleaned_lines = []
-    for ln in lines:
-        ln_clean = re.sub(r"\b(?:NF\s*EN\s*(?:ISO\s*)?|FD\s*U?|MI\s*)\d+(?:[-/]\d+)*(?:\s+et\s+(?:NF\s*EN\s*(?:ISO\s*)?)?\d+(?:[-/]\d+)*)?", " ", ln, flags=re.IGNORECASE)
-        ln_clean = re.sub(r"\b\d{2,3}[/-]\d{2,3}-METH-MOP-\d+\b", " ", ln_clean, flags=re.IGNORECASE)
-        ln_clean = re.sub(r"\s+", " ", ln_clean).strip()
-        if ln_clean:
-            cleaned_lines.append(ln_clean)
+    for line in lines:
+        parsed_row = _extract_aurea_row_values(line)
+        if not parsed_row:
+            continue
+        lbl_norm = normalize_text(parsed_row["label"])
+        if not lbl_norm:
+            continue
 
-    for idx, line in enumerate(cleaned_lines):
-        low = normalize_text(line)
-        for key, aliases in PARAM_ALIASES.items():
-            if key in extracted or key in ("date_prelevement", "fichier", "ref_analyse", "num_lot", "code_labo", "produit"):
-                continue
-            if any(alias in low for alias in aliases):
-                zone = " ".join(cleaned_lines[max(0, idx - 1) : min(idx + 2, len(cleaned_lines))])
-                # Cherche en priorité une valeur suivie d'une unité ou précédée d'une valeur numérique isolée
-                m_num = re.search(r"(?:^|\s)(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s*(?:%|g\b|mg\b|µg\b|ms/m\b|unite\b|pH\b|/g\b|/1,5g\b))", zone, re.IGNORECASE)
-                if not m_num:
-                    m_num = re.search(r"(?:^|\s)(<\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?=\s|$)", zone)
-                if m_num:
-                    parsed, is_uncertain = parse_numeric_or_limit(m_num.group(1))
-                    if parsed is not None:
-                        extracted[key] = parsed
-                        if is_uncertain:
-                            extracted["_uncertain_keys"].add(key)
+        val_sec = parsed_row["val_sec"]
+        unit_sec = normalize_text(parsed_row["unit_sec"])
+        val_brut = parsed_row["val_brut"] or val_sec
+        unit_brut = normalize_text(parsed_row["unit_brut"]) if parsed_row["val_brut"] else unit_sec
+
+        # Matière sèche (% du brut)
+        if "matiere seche" in lbl_norm and "ms" not in extracted:
+            extracted["ms"] = _format_val(val_brut or val_sec)
+        # Matière organique sur brut (% du poids brut)
+        elif "matiere organique sur brut" in lbl_norm and "mo" not in extracted:
+            extracted["mo"] = _format_val(val_brut or val_sec)
+        # pH
+        elif "ph extrait a l'eau" in lbl_norm and "ph" not in extracted:
+            extracted["ph"] = _format_val(val_brut or val_sec)
+        # Conductivité
+        elif lbl_norm.startswith("conductivite") and "conductivite" not in extracted:
+            extracted["conductivite"] = _format_val(val_brut or val_sec)
+        # Azote total (g N/kg -> % du poids brut = /10)
+        elif "azote total" in lbl_norm and "ntk" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["ntk"] = _format_val(val_brut, scale=scale)
+        # Azote ammoniacal (g N/kg -> % du poids brut = /10)
+        elif "azote ammoniacal" in lbl_norm and "nh4" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["nh4"] = _format_val(val_brut, scale=scale)
+        # Azote nitrique (g N/kg -> % du poids brut = /10)
+        elif "azote nitrique" in lbl_norm and "no3" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["no3"] = _format_val(val_brut, scale=scale)
+        # Phosphore P2O5 (g P2O5/kg -> % du poids brut = /10)
+        elif "phosphore" in lbl_norm and "p2o5" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["p2o5"] = _format_val(val_brut, scale=scale)
+        # Calcium CaO (g CaO/kg -> % du poids brut = /10)
+        elif "calcium" in lbl_norm and "cao" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["cao"] = _format_val(val_brut, scale=scale)
+        # Magnésium MgO (g MgO/kg -> % du poids brut = /10)
+        elif "magnesium" in lbl_norm and "mgo" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["mgo"] = _format_val(val_brut, scale=scale)
+        # Potassium K2O (g K2O/kg -> % du poids brut = /10)
+        elif "potassium" in lbl_norm and "k2o" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["k2o"] = _format_val(val_brut, scale=scale)
+        # Sodium Na2O (g Na2O/kg -> % du poids brut = /10)
+        elif "sodium" in lbl_norm and "na2o" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["na2o"] = _format_val(val_brut, scale=scale)
+        # Soufre SO3 (g SO3/kg -> % du poids brut = /10)
+        elif "soufre" in lbl_norm and "so3" not in extracted:
+            scale = 0.1 if "g " in unit_brut else 1.0
+            extracted["so3"] = _format_val(val_brut, scale=scale)
+        # ETM sur MS (mg/kg)
+        elif "cuivre" in lbl_norm and "cu" not in extracted:
+            extracted["cu"] = _format_val(val_sec)
+        elif "zinc" in lbl_norm and "zn" not in extracted:
+            extracted["zn"] = _format_val(val_sec)
+        elif "arsenic" in lbl_norm and "as" not in extracted:
+            extracted["as"] = _format_val(val_sec)
+        elif "cadmium" in lbl_norm and "cd" not in extracted:
+            extracted["cd"] = _format_val(val_sec)
+        elif "chrome" in lbl_norm and "cr" not in extracted:
+            extracted["cr"] = _format_val(val_sec)
+        elif "mercure" in lbl_norm and "hg" not in extracted:
+            extracted["hg"] = _format_val(val_sec)
+        elif "nickel" in lbl_norm and "ni" not in extracted:
+            extracted["ni"] = _format_val(val_sec)
+        elif "plomb" in lbl_norm and "pb" not in extracted:
+            extracted["pb"] = _format_val(val_sec)
+        elif "selenium" in lbl_norm and "se" not in extracted:
+            extracted["se"] = _format_val(val_sec)
+        # Inertes et impuretés (page 3)
+        elif "films et pse" in lbl_norm and "films_pse" not in extracted:
+            extracted["films_pse"] = _format_val(val_sec)
+        elif "autres plastiques" in lbl_norm and "autres_plastiques" not in extracted:
+            extracted["autres_plastiques"] = _format_val(val_sec)
+        elif "verres et metaux" in lbl_norm and "verres_metaux" not in extracted:
+            extracted["verres_metaux"] = _format_val(val_sec)
+        # HAP & PCB
+        elif "somme 7 pcb" in lbl_norm and "somme_7_pcb" not in extracted:
+            extracted["somme_7_pcb"] = _format_val(val_sec)
+        elif "fluoranthene" in lbl_norm and "fluoranthene" not in extracted:
+            extracted["fluoranthene"] = _format_val(val_sec)
+        elif "benzo(b)fluoranthene" in lbl_norm and "benzo_b_fluoranthene" not in extracted:
+            extracted["benzo_b_fluoranthene"] = _format_val(val_sec)
+        elif "benzo(a)pyrene" in lbl_norm and "benzo_a_pyrene" not in extracted:
+            extracted["benzo_a_pyrene"] = _format_val(val_sec)
 
     return extracted
 
@@ -452,7 +573,7 @@ def process_endpoint():
 
 @app.route("/", methods=["GET"])
 def health():
-    return "Worker Python actif (v-aurea-extract)", 200
+    return "Worker Python actif (v-aurea-v2)", 200
 
 
 if __name__ == "__main__":
