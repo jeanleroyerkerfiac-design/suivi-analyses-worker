@@ -272,4 +272,157 @@ def exceeds_threshold(val, spec_str):
     s = str(spec_str).strip().replace(",", ".")
     if s in ("", "-", "/"):
         return False
-    m_range = re.match(
+    m_range = re.match(r"^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$", s)
+    if m_range:
+        low, high = float(m_range.group(1)), float(m_range.group(2))
+        return float(val) < low or float(val) > high
+    m_max = re.match(r"^<=?\s*(\d+(?:\.\d+)?)", s)
+    if m_max:
+        limit = float(m_max.group(1))
+        return float(val) > limit
+    return False
+
+
+def is_formula(val):
+    return isinstance(val, str) and val.startswith("=")
+
+
+def update_workbook(excel_bytes, sheet_name, new_entries):
+    wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
+    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+
+    max_col = ws.max_column
+    header_row = detect_param_header_row(ws, max_col)
+    threshold_row = find_threshold_row(ws, max_col)
+    first_data_row = detect_first_data_row(ws, header_row, threshold_row, max_col)
+    key_to_col = build_column_map(ws, header_row, max_col)
+
+    num_new = len(new_entries)
+    insert_row = first_data_row
+
+    if num_new > 0:
+        ws.insert_rows(insert_row, amount=num_new)
+        ref_row = min(insert_row + num_new, ws.max_row)
+
+        for idx, entry in enumerate(new_entries):
+            r = insert_row + idx
+            if ws.row_dimensions[ref_row].height:
+                ws.row_dimensions[r].height = ws.row_dimensions[ref_row].height
+            uncertain_keys = entry.get("_uncertain_keys", set())
+
+            for c in range(1, max_col + 1):
+                src = ws.cell(ref_row, c)
+                dst = ws.cell(r, c)
+                if not isinstance(dst, openpyxl.cell.cell.MergedCell):
+                    if src.has_style:
+                        dst.font = src.font
+                        dst.alignment = src.alignment
+                        dst.number_format = src.number_format
+                    dst.fill = TRANSPARENT_FILL
+                dst.border = THIN_BORDER
+
+            for key, val in entry.items():
+                if key.startswith("_") or val is None:
+                    continue
+                c = key_to_col.get(key)
+                if not c:
+                    continue
+                cell = ws.cell(r, c)
+                if isinstance(cell, openpyxl.cell.cell.MergedCell):
+                    continue
+                cell.value = val
+
+                spec_val = ws.cell(threshold_row, c).value if threshold_row else None
+                if exceeds_threshold(val, spec_val):
+                    cell.fill = RED_FILL
+                    fnt = copy(cell.font) if cell.font else Font()
+                    fnt.bold = True
+                    cell.font = fnt
+                elif key in uncertain_keys:
+                    cell.fill = YELLOW_FILL
+                else:
+                    cell.fill = ORANGE_FILL
+
+        sort_start = insert_row
+        sort_end = min(insert_row + num_new + 150 - 1, ws.max_row)
+        sortable_rows = [r_idx for r_idx in range(sort_start, sort_end + 1) if r_idx >= first_data_row]
+
+        if len(sortable_rows) > 1:
+            rows_snapshot = []
+            for r_idx in sortable_rows:
+                dt = ws.cell(r_idx, 1).value
+                if isinstance(dt, datetime.datetime):
+                    sort_dt = dt
+                elif isinstance(dt, datetime.date):
+                    sort_dt = datetime.datetime(dt.year, dt.month, dt.day)
+                else:
+                    sort_dt = datetime.datetime(1900, 1, 1)
+
+                row_vals = []
+                for c in range(1, max_col + 1):
+                    cell = ws.cell(r_idx, c)
+                    raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
+                    row_vals.append((
+                        raw_v,
+                        cell.font if cell.has_style else None,
+                        cell.fill if cell.has_style else None,
+                        cell.alignment if cell.has_style else None,
+                        cell.number_format if cell.has_style else "General",
+                    ))
+                rows_snapshot.append((sort_dt, row_vals))
+
+            rows_snapshot.sort(key=lambda item: item[0], reverse=True)
+
+            for target_r, (_, row_vals) in zip(sortable_rows, rows_snapshot):
+                for c_idx, (val, fnt, fl, aln, nf) in enumerate(row_vals, start=1):
+                    dst = ws.cell(target_r, c_idx)
+                    if not isinstance(dst, openpyxl.cell.cell.MergedCell) and not is_formula(val):
+                        dst.value = val
+                    if fnt:
+                        dst.font = fnt
+                    if fl:
+                        dst.fill = fl
+                    if aln:
+                        dst.alignment = aln
+                    dst.number_format = nf
+                    dst.border = THIN_BORDER
+
+    last_used_row = find_last_used_row(ws, max_col)
+    for r_idx in range(1, last_used_row + 1):
+        for c in range(1, max_col + 1):
+            ws.cell(r_idx, c).border = THIN_BORDER
+
+    out_buf = io.BytesIO()
+    wb.save(out_buf)
+    return out_buf.getvalue()
+
+
+@app.route("/process", methods=["POST"])
+def process_endpoint():
+    try:
+        data = request.get_json(force=True)
+        excel_bytes = base64.b64decode(data["excelBase64"])
+        sheet_name = data.get("targetSheet", "Suivi des analyses")
+        output_name = data.get("outputFileName", "resultat.xlsx")
+        reports = data.get("reports", [])
+
+        new_entries = collect_reports_from_payload(reports)
+        updated_bytes = update_workbook(excel_bytes, sheet_name, new_entries)
+
+        return jsonify({
+            "ok": True,
+            "outputFileName": output_name,
+            "updatedExcelBase64": base64.b64encode(updated_bytes).decode("utf-8"),
+        })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/", methods=["GET"])
+def health():
+    return "Worker Python actif", 200
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8080))
+    app.run(host="0.0.0.0", port=port)
