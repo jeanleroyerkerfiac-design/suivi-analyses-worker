@@ -315,8 +315,8 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                 dst = ws.cell(r, c)
                 if not isinstance(dst, openpyxl.cell.cell.MergedCell):
                     if src.has_style:
-                        dst.font = src.font
-                        dst.alignment = src.alignment
+                        dst.font = copy(src.font)
+                        dst.alignment = copy(src.alignment)
                         dst.number_format = src.number_format
                     dst.fill = TRANSPARENT_FILL
                 dst.border = THIN_BORDER
@@ -349,7 +349,7 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
 
         if len(sortable_rows) > 1:
             rows_snapshot = []
-            for r_idx in sortable_rows:
+            for order_idx, r_idx in enumerate(sortable_rows):
                 dt = ws.cell(r_idx, 1).value
                 if isinstance(dt, datetime.datetime):
                     sort_dt = dt
@@ -364,16 +364,17 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
                     row_vals.append((
                         raw_v,
-                        cell.font if cell.has_style else None,
-                        cell.fill if cell.has_style else None,
-                        cell.alignment if cell.has_style else None,
+                        copy(cell.font) if cell.has_style else None,
+                        copy(cell.fill) if cell.has_style else None,
+                        copy(cell.alignment) if cell.has_style else None,
                         cell.number_format if cell.has_style else "General",
                     ))
-                rows_snapshot.append((sort_dt, row_vals))
+                rows_snapshot.append((sort_dt, order_idx, row_vals))
 
-            rows_snapshot.sort(key=lambda item: item[0], reverse=True)
+            # Tri décroissant par date sans jamais comparer row_vals (évite l'erreur StyleProxy)
+            rows_snapshot.sort(key=lambda item: (-item[0].timestamp(), item[1]))
 
-            for target_r, (_, row_vals) in zip(sortable_rows, rows_snapshot):
+            for target_r, (_, _, row_vals) in zip(sortable_rows, rows_snapshot):
                 for c_idx, (val, fnt, fl, aln, nf) in enumerate(row_vals, start=1):
                     dst = ws.cell(target_r, c_idx)
                     if not isinstance(dst, openpyxl.cell.cell.MergedCell) and not is_formula(val):
