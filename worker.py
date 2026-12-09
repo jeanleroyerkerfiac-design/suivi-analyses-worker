@@ -22,7 +22,6 @@ RED_FILL = PatternFill(start_color="FF0000", end_color="FF0000", fill_type="soli
 THIN_BLACK = Side(border_style="thin", color="000000")
 THIN_BORDER = Border(left=THIN_BLACK, right=THIN_BLACK, top=THIN_BLACK, bottom=THIN_BLACK)
 
-# Correspondances entre clés extraites des rapports PDF et libellés d'en-têtes Excel
 PARAM_ALIASES = {
     "date_prelevement": ["jour du prelevement", "date d'echantillonnage", "date echantillonnage"],
     "fichier": ["name of the file", "nom et type du fichier", "fichier"],
@@ -79,8 +78,7 @@ def normalize_text(text):
         return ""
     s = unicodedata.normalize("NFKD", str(text))
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = re.sub(r"\s+", " ", s).strip().lower()
-    return s
+    return re.sub(r"\s+", " ", s).strip().lower()
 
 
 def parse_date_fr(text):
@@ -177,21 +175,19 @@ def collect_reports_from_payload(reports):
 
 
 def detect_param_header_row(ws, max_col):
-    """Repère dynamiquement la ligne décrivant les paramètres / colonnes à renseigner."""
     best_row = 2
     best_score = -1
-    scan_limit = min(ws.max_row, 25)
-    for r in range(1, scan_limit + 1):
+    for r in range(1, min(ws.max_row, 25) + 1):
         non_empty = 0
-        has_date_or_file = False
+        has_key_col = False
         for c in range(1, max_col + 1):
             val = ws.cell(r, c).value
             if val is not None and str(val).strip() != "":
                 non_empty += 1
                 norm = normalize_text(val)
                 if "prelevement" in norm or "name of the file" in norm or "produit" in norm:
-                    has_date_or_file = True
-        score = non_empty + (50 if has_date_or_file else 0)
+                    has_key_col = True
+        score = non_empty + (50 if has_key_col else 0)
         if score > best_score:
             best_score = score
             best_row = r
@@ -199,7 +195,6 @@ def detect_param_header_row(ws, max_col):
 
 
 def build_column_map(ws, header_row, max_col):
-    """Associe dynamiquement chaque clé de paramètre à l'index de colonne existant."""
     header_by_col = {}
     for c in range(1, max_col + 1):
         norm = normalize_text(ws.cell(header_row, c).value)
@@ -210,19 +205,16 @@ def build_column_map(ws, header_row, max_col):
     for key, aliases in PARAM_ALIASES.items():
         for alias in aliases:
             norm_alias = normalize_text(alias)
-            matched_col = None
             for c, h_norm in header_by_col.items():
                 if h_norm == norm_alias or norm_alias in h_norm:
-                    matched_col = c
+                    key_to_col[key] = c
                     break
-            if matched_col is not None:
-                key_to_col[key] = matched_col
+            if key in key_to_col:
                 break
     return key_to_col
 
 
 def find_threshold_row(ws, max_col):
-    """Repère la ligne 'Socle Commun A1-Amendement Organique' ou à défaut 'Seuils'."""
     for target in ("socle commun a1-amendement organique", "seuils"):
         for r_idx in range(1, min(ws.max_row, 30) + 1):
             row_txt = " ".join(
@@ -236,10 +228,6 @@ def find_threshold_row(ws, max_col):
 
 
 def detect_first_data_row(ws, header_row, threshold_row, max_col):
-    """
-    Détermine la ligne où commencent les données de prélèvements,
-    en sautant les lignes d'en-têtes, fréquences, seuils et lignes vides d'en-tête.
-    """
     start_search = max(header_row + 1, (threshold_row or 0) + 1)
     for r in range(start_search, ws.max_row + 1):
         val_a = ws.cell(r, 1).value
@@ -249,10 +237,7 @@ def detect_first_data_row(ws, header_row, threshold_row, max_col):
             return r
         if any(v is not None and str(v).strip() != "" for v in (val_a, val_b, val_c)):
             norm_a = normalize_text(val_a)
-            if not any(
-                kw in norm_a
-                for kw in ("frequence", "socle", "circulaire", "avis du", "nfu", "seuils")
-            ):
+            if not any(kw in norm_a for kw in ("frequence", "socle", "circulaire", "avis du", "nfu", "seuils")):
                 return r
     return start_search
 
@@ -287,6 +272,13 @@ def is_formula(val):
     return isinstance(val, str) and val.startswith("=")
 
 
+def safe_ts(dt):
+    try:
+        return dt.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return (dt - datetime.datetime(1970, 1, 1)).total_seconds()
+
+
 def update_workbook(excel_bytes, sheet_name, new_entries):
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
@@ -315,8 +307,8 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                 dst = ws.cell(r, c)
                 if not isinstance(dst, openpyxl.cell.cell.MergedCell):
                     if src.has_style:
-                        dst.font = copy(src.font)
-                        dst.alignment = copy(src.alignment)
+                        dst.font = src.font
+                        dst.alignment = src.alignment
                         dst.number_format = src.number_format
                     dst.fill = TRANSPARENT_FILL
                 dst.border = THIN_BORDER
@@ -364,15 +356,14 @@ def update_workbook(excel_bytes, sheet_name, new_entries):
                     raw_v = None if isinstance(cell, openpyxl.cell.cell.MergedCell) else cell.value
                     row_vals.append((
                         raw_v,
-                        copy(cell.font) if cell.has_style else None,
-                        copy(cell.fill) if cell.has_style else None,
-                        copy(cell.alignment) if cell.has_style else None,
+                        cell.font if cell.has_style else None,
+                        cell.fill if cell.has_style else None,
+                        cell.alignment if cell.has_style else None,
                         cell.number_format if cell.has_style else "General",
                     ))
                 rows_snapshot.append((sort_dt, order_idx, row_vals))
 
-            # Tri décroissant par date sans jamais comparer row_vals (évite l'erreur StyleProxy)
-            rows_snapshot.sort(key=lambda item: (-item[0].timestamp(), item[1]))
+            rows_snapshot.sort(key=lambda item: (-safe_ts(item[0]), item[1]))
 
             for target_r, (_, _, row_vals) in zip(sortable_rows, rows_snapshot):
                 for c_idx, (val, fnt, fl, aln, nf) in enumerate(row_vals, start=1):
