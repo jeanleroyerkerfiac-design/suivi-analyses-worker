@@ -3,6 +3,7 @@ import datetime
 import io
 import os
 import re
+import traceback
 import unicodedata
 import zipfile
 from copy import copy
@@ -420,12 +421,18 @@ def process_endpoint():
             "updatedExcelBase64": base64.b64encode(updated_bytes).decode("utf-8"),
         })
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        tb = traceback.format_exc()
+        app.logger.error("Erreur /process : %s\n%s", exc, tb)
+        return jsonify({
+            "ok": False,
+            "error": str(exc),
+            "trace": tb,
+        }), 500
 
 
 @app.route("/", methods=["GET"])
 def health():
-    return "Worker Python actif", 200
+    return "Worker Python actif (v-trace)", 200
 
 
 if __name__ == "__main__":
